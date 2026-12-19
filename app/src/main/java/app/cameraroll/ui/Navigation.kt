@@ -24,6 +24,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import app.cameraroll.R
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -53,6 +55,10 @@ import app.cameraroll.ui.photos.computeMemories
 import app.cameraroll.ui.search.SearchScreen
 import app.cameraroll.ui.settings.SettingsScreen
 import app.cameraroll.ui.theme.CameraRollTheme
+import app.cameraroll.update.InstallPermissionDialog
+import app.cameraroll.update.UpdateDialog
+import app.cameraroll.update.UpdateMessage
+import app.cameraroll.update.UpdateViewModel
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -82,7 +88,7 @@ private val topLevelRoutes = setOf(
 )
 
 @Composable
-fun CameraRollRoot(vm: PhotosViewModel) {
+fun CameraRollRoot(vm: PhotosViewModel, updateVm: UpdateViewModel) {
     CameraRollTheme {
         val nav = rememberNavController()
         val backStack by nav.currentBackStackEntryAsState()
@@ -94,6 +100,24 @@ fun CameraRollRoot(vm: PhotosViewModel) {
             scope.launch { snackbarHostState.showSnackbar(msg) }
         }
         val expanded = LocalConfiguration.current.screenWidthDp >= 600
+
+        val updateState by updateVm.state.collectAsState()
+        val syncing by vm.syncing.collectAsState()
+
+        // Announce a newer release on start (at most once a day), and report what an
+        // on-demand check found.
+        LaunchedEffect(Unit) { updateVm.checkOnStart() }
+        LaunchedEffect(updateState.message) {
+            val message = updateState.message ?: return@LaunchedEffect
+            val text = when (message) {
+                UpdateMessage.UpToDate -> context.getString(R.string.update_up_to_date)
+                is UpdateMessage.RateLimited -> context.getString(R.string.update_rate_limited)
+                UpdateMessage.CheckFailed -> context.getString(R.string.update_check_failed)
+                UpdateMessage.DownloadFailed -> context.getString(R.string.update_download_failed)
+            }
+            showMessage(text)
+            updateVm.messageShown()
+        }
 
         val picker = rememberLauncherForActivityResult(
             ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50),
@@ -175,7 +199,13 @@ fun CameraRollRoot(vm: PhotosViewModel) {
                         TrashScreen(vm) { id, source -> nav.navigate("viewer/$id/$source") }
                     }
                     composable(Routes.SETTINGS) {
-                        SettingsScreen(vm, onShowMessage = showMessage)
+                        SettingsScreen(
+                            vm = vm,
+                            onShowMessage = showMessage,
+                            updateState = updateState,
+                            onCheckUpdates = updateVm::checkNow,
+                            onShowUpdate = updateVm::showAnnouncement,
+                        )
                     }
                     composable(
                         Routes.VIEWER,
@@ -197,6 +227,34 @@ fun CameraRollRoot(vm: PhotosViewModel) {
                     }
                 }
             }
+        }
+
+        // The updater only announces over a resting screen: never over the full-screen photo
+        // viewer and never while a sync is running.
+        val atRest = currentRoute in topLevelRoutes && !syncing
+        if (atRest && updateState.update != null && !updateState.announced) {
+            UpdateDialog(
+                state = updateState,
+                onDownload = updateVm::download,
+                onInstall = updateVm::install,
+                onOpenRelease = { url ->
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, url.toUri())
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                },
+                onLater = updateVm::dismissAnnouncement,
+                onSkip = updateVm::skip,
+                onCancelDownload = updateVm::cancelDownload,
+            )
+        }
+        if (atRest && updateState.needsInstallPermission) {
+            InstallPermissionDialog(
+                onAllow = updateVm::openInstallSettings,
+                onDismiss = updateVm::installPermissionHandled,
+            )
         }
     }
 }

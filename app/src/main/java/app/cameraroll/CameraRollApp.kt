@@ -8,17 +8,49 @@ import android.os.Build
 import app.cameraroll.data.CloudSettings
 import app.cameraroll.data.PhotoRepository
 import app.cameraroll.sync.SyncWorker
+import app.cameraroll.update.ApkUpdateInstaller
+import app.cameraroll.update.DataStoreUpdateStore
+import app.cameraroll.update.GitHubReleases
+import app.cameraroll.update.GitHubUpdateRepository
+import app.cameraroll.update.UpdateInstaller
+import app.cameraroll.update.UpdateRepository
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 
 class CameraRollApp : Application() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val repository: PhotoRepository by lazy { PhotoRepository(this) }
+
+    // The updater talks to GitHub only: no credentials, no interceptors of the WebDAV sync.
+    private val updateHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    val updateRepository: UpdateRepository by lazy {
+        GitHubUpdateRepository(
+            fetchReleases = {
+                withContext(Dispatchers.IO) {
+                    GitHubReleases.fetch(updateHttpClient, UPDATE_OWNER, UPDATE_REPO)
+                }
+            },
+            store = DataStoreUpdateStore(this),
+        )
+    }
+
+    val updateInstaller: UpdateInstaller by lazy {
+        ApkUpdateInstaller(this, updateHttpClient)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -58,6 +90,10 @@ class CameraRollApp : Application() {
     }
 
     companion object {
+        /** The repository the app's releases are published from. */
+        private const val UPDATE_OWNER = "gnacho"
+        private const val UPDATE_REPO = "cameraroll"
+
         fun lastCrash(context: Context): String? =
             context.getSharedPreferences("crash", Context.MODE_PRIVATE).getString("last", null)
 
