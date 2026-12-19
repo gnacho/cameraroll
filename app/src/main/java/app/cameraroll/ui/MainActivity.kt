@@ -8,8 +8,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.cameraroll.BuildConfig
+import app.cameraroll.CameraRollApp
+import app.cameraroll.update.UpdateViewModel
 
 class MainActivity : ComponentActivity() {
 
@@ -17,13 +21,22 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { }
 
+    private val updateViewModel: UpdateViewModel by viewModels {
+        val app = application as CameraRollApp
+        UpdateViewModel.factory(
+            app.updateRepository,
+            app.updateInstaller,
+            BuildConfig.VERSION_NAME,
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNeededPermissions()
         setContent {
             val vm: PhotosViewModel = viewModel(factory = PhotosViewModel.Factory)
-            CameraRollRoot(vm)
+            CameraRollRoot(vm, updateViewModel)
         }
     }
 

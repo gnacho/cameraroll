@@ -1,5 +1,6 @@
 package app.cameraroll.ui.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,13 +47,20 @@ import app.cameraroll.CameraRollApp
 import app.cameraroll.R
 import app.cameraroll.data.CloudProvider
 import app.cameraroll.ui.PhotosViewModel
+import app.cameraroll.update.UpdateUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: PhotosViewModel, onShowMessage: (String) -> Unit) {
+fun SettingsScreen(
+    vm: PhotosViewModel,
+    onShowMessage: (String) -> Unit,
+    updateState: UpdateUiState,
+    onCheckUpdates: () -> Unit,
+    onShowUpdate: () -> Unit,
+) {
     val cloud by vm.cloud.collectAsState()
     val stats by vm.stats.collectAsState()
     val syncing by vm.syncing.collectAsState()
@@ -265,6 +274,17 @@ fun SettingsScreen(vm: PhotosViewModel, onShowMessage: (String) -> Unit) {
                     )
                 }
             }
+
+            Spacer(Modifier.height(16.dp))
+
+            // ── Actualizaciones ─────────────────────────────────────────────
+            Card(Modifier.fillMaxWidth()) {
+                UpdateRow(
+                    state = updateState,
+                    onCheck = onCheckUpdates,
+                    onShowUpdate = onShowUpdate,
+                )
+            }
         }
     }
 }
@@ -323,6 +343,47 @@ private fun CrashReportCard(onShowMessage: (String) -> Unit) {
                 TextButton(onClick = { CameraRollApp.clearCrash(context) }) {
                     Text(stringResource(R.string.crash_dismiss))
                 }
+            }
+        }
+    }
+}
+
+/**
+ * "Check for updates": asks GitHub when nothing is known, and reopens the announcement when a
+ * newer release was already found.
+ */
+@Composable
+private fun UpdateRow(state: UpdateUiState, onCheck: () -> Unit, onShowUpdate: () -> Unit) {
+    val release = state.update?.latest
+    val subtitle = when {
+        state.checking -> stringResource(R.string.update_checking)
+        state.ready != null -> stringResource(R.string.update_ready, state.ready)
+        release != null -> stringResource(R.string.update_available_row, release.version)
+        else -> null
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !state.checking) {
+                if (release != null) onShowUpdate() else onCheck()
+            }
+            .padding(16.dp),
+    ) {
+        Icon(
+            Icons.Outlined.FileDownload,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.update_check), style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
