@@ -157,12 +157,27 @@ class PhotoRepository(private val context: Context) {
         photo
     }
 
-    private fun queryDisplayName(uri: Uri): String? = try {
-        context.contentResolver.query(
-            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null,
-        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    private fun queryDisplayName(uri: Uri): String? {
+        val (pickerName, pickerSize) = queryNameAndSize(
+            uri, android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE,
+        )
+        val id = PickerName.mediaStoreId(uri.toString()) ?: return pickerName
+        // Without read access to the library this query returns nothing, and the picker name stays.
+        val (storeName, storeSize) = queryNameAndSize(
+            android.content.ContentUris.withAppendedId(android.provider.MediaStore.Files.getContentUri("external"), id),
+            android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+            android.provider.MediaStore.MediaColumns.SIZE,
+        )
+        return PickerName.choose(pickerName, pickerSize, storeName, storeSize)
+    }
+
+    private fun queryNameAndSize(uri: Uri, nameColumn: String, sizeColumn: String): Pair<String?, Long?> = try {
+        context.contentResolver.query(uri, arrayOf(nameColumn, sizeColumn), null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return@use null to null
+            c.getString(0) to (if (c.isNull(1)) null else c.getLong(1))
+        } ?: (null to null)
     } catch (_: Exception) {
-        null
+        null to null
     }
 
     private fun guessMime(name: String): String {
