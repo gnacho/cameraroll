@@ -1,6 +1,6 @@
 # CameraRoll
 
-![Version](https://img.shields.io/badge/version-1.0.0-0F766E)
+![Version](https://img.shields.io/badge/version-1.0.2-0F766E)
 
 A native, self-hosted photo gallery for Android, written in Kotlin with
 Jetpack Compose. No cloud lock-in: backups and sync go to your own Nextcloud
