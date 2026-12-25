@@ -126,7 +126,7 @@ fun CameraRollRoot(vm: PhotosViewModel, updateVm: UpdateViewModel) {
         val share: (List<PhotoEntity>) -> Unit = { list ->
             val uris = list.mapNotNull { p ->
                 try {
-                    FileProvider.getUriForFile(context, "app.cameraroll.fileprovider", File(p.localPath))
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(p.localPath))
                 } catch (_: Exception) {
                     null
                 }
