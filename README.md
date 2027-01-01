@@ -2,6 +2,17 @@
 
 ![Version](https://img.shields.io/badge/version-1.0.2-0F766E)
 
+> [!WARNING]
+> **CameraRoll is retired and no longer maintained.** The repository is archived
+> and the app has been removed from the fdroid.cloudless.club repository.
+> Installed copies keep working but get no more updates.
+>
+> - For OpenCloud photos and camera backup, use
+>   [ocphotos-android](https://github.com/gnacho/ocphotos-android) (camera backup
+>   since v0.2.28).
+> - For an offline gallery on the phone, use
+>   [Gallery](https://github.com/gnacho/gallery).
+
 A native, self-hosted photo gallery for Android, written in Kotlin with
 Jetpack Compose. No cloud lock-in: backups and sync go to your own Nextcloud
 or OpenCloud server over WebDAV.
