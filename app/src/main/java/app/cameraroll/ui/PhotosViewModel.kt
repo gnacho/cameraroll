@@ -137,11 +137,13 @@ class PhotosViewModel(private val app: CameraRollApp) : ViewModel() {
         viewModelScope.launch { repo.removeFromAlbum(albumId, photoIds) }
 
     fun saveCloud(config: CloudConfig) = viewModelScope.launch {
+        SyncEngine(app).adoptOldPaths()
         CloudSettings.save(app, config)
         if (config.isConfigured && config.autoUpload) SyncWorker.schedulePeriodic(app)
     }
 
     fun clearCloud() = viewModelScope.launch {
+        SyncEngine(app).adoptOldPaths()
         CloudSettings.clear(app)
         SyncWorker.cancelPeriodic(app)
     }

@@ -100,12 +100,7 @@ class PhotoRepository(private val context: Context) {
                 width = opts.outWidth.coerceAtLeast(0)
                 height = opts.outHeight.coerceAtLeast(0)
             }
-            runCatching {
-                val exif = ExifInterface(dest)
-                val raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-                raw?.let { parseExifDate(it) }?.let { takenAt = it }
-            }
+            exifTakenAt(dest)?.let { takenAt = it }
             decodeThumb(dest.absolutePath)?.let { thumbPath = saveThumb(it, stamp) }
         }
 
@@ -195,6 +190,13 @@ class PhotoRepository(private val context: Context) {
             else -> "application/octet-stream"
         }
     }
+
+    fun exifTakenAt(file: File): Long? = runCatching {
+        val exif = ExifInterface(file)
+        val raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+            ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+        raw?.let { parseExifDate(it) }
+    }.getOrNull()
 
     private fun parseExifDate(raw: String): Long? = try {
         SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(raw)?.time
