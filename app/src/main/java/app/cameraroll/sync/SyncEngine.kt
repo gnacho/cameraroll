@@ -7,10 +7,12 @@ import app.cameraroll.data.CloudSettings
 import app.cameraroll.data.PhotoRepository
 import app.cameraroll.data.db.PhotoEntity
 import app.cameraroll.webdav.DavClient
+import app.cameraroll.webdav.DavEntry
 import java.io.File
-import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class SyncResult(
@@ -28,31 +30,36 @@ data class SyncResult(
  *  - PUSH: fotos locales aún no presentes en la nube → PUT a basePath.
  *  - PULL: ficheros imagen/vídeo de basePath (recursivo) no presentes en la
  *    biblioteca → se descargan e importan.
+ *
+ * Nunca hay dos a la vez en el proceso: la manual y la periódica descargarían lo mismo.
  */
 class SyncEngine(private val context: Context) {
 
     private val repo = PhotoRepository(context)
 
-    private val davDateFormat = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+    suspend fun sync(): SyncResult = withContext(Dispatchers.IO) { mutex.withLock { syncLocked() } }
 
-    suspend fun sync(): SyncResult = withContext(Dispatchers.IO) {
+    private suspend fun syncLocked(): SyncResult {
         val config = CloudSettings.get(context)
-        if (!config.isConfigured) return@withContext SyncResult()
+        if (!config.isConfigured) return SyncResult()
 
         val dav = DavClient(config, context)
         dav.mkdirs(config.basePath)
         val dao = repo.db.photoDao()
+        adoptOldPaths()
 
         var pushed = 0
         var pulled = 0
         val errors = mutableListOf<String>()
 
         // PUSH
+        val known = dao.syncedPaths().toMutableSet()
         for (photo in dao.pendingCloudUpload(200)) {
             try {
-                val remote = uniqueRemote(dav, config, remoteName(config, photo))
-                dav.upload(remote, File(photo.localPath), photo.mime)
-                dao.setNcPath(photo.id, "${config.basePath.trimEnd('/')}/$remote")
+                val candidates = RemotePaths.candidates(config.basePath, photo.filename, photo.takenAt)
+                val remote = dav.storePhoto(candidates, File(photo.localPath), photo.mime, known)
+                dao.setNcPath(photo.id, remote)
+                known += remote
                 pushed++
             } catch (e: Exception) {
                 errors.add("↑ ${photo.filename}: ${e.message}")
@@ -61,16 +68,14 @@ class SyncEngine(private val context: Context) {
 
         // PULL
         try {
-            val known = dao.syncedPaths().toSet()
             val entries = dav.listDeep(config.basePath).filter { e ->
-                !e.isDir && isMedia(e.contentType, e.href) &&
-                    "${config.basePath.trimEnd('/')}/${e.href.trim('/')}" !in known
+                !e.isDir && isMedia(e.contentType, e.path) && e.path !in known
             }
             for (entry in entries.take(200)) {
                 try {
-                    pulled += importRemote(config, dav, entry.href)
+                    pulled += importRemote(dav, entry)
                 } catch (e: Exception) {
-                    errors.add("↓ ${entry.href}: ${e.message}")
+                    errors.add("↓ ${entry.path}: ${e.message}")
                 }
             }
         } catch (e: Exception) {
@@ -79,8 +84,34 @@ class SyncEngine(private val context: Context) {
 
         val result = SyncResult(pushed, pulled, errors)
         CloudSettings.recordSync(context, result.summary(context))
-        result
+        return result
     }
+
+    /**
+     * Pasa las rutas guardadas por versiones anteriores a la forma canónica, sin mover nada en el
+     * servidor. Depende de la carpeta base con la que se guardaron, así que va antes de cambiarla.
+     */
+    suspend fun adoptOldPaths() = withContext(Dispatchers.IO) {
+        val config = CloudSettings.get(context)
+        val dao = repo.db.photoDao()
+        val old = dao.withOldPath().groupBy { RemotePaths.canonical(it.ncPath.orEmpty(), config.basePath) }
+        for ((path, photos) in old) {
+            if (path == null) continue
+            // Antes dos fotos con el mismo nombre y mes se pisaban en la nube: el fichero es de la
+            // que coincide con él y las demás vuelven a estar pendientes.
+            val first = File(photos.first().localPath)
+            val owners = if (photos.all { sameContent(first, File(it.localPath)) }) {
+                photos
+            } else {
+                val dav = DavClient(config, context)
+                listOfNotNull(photos.firstOrNull { p -> runCatching { dav.sameContent(path, File(p.localPath)) }.getOrDefault(false) })
+            }
+            for (photo in photos) dao.setNcPath(photo.id, path.takeIf { photo in owners })
+        }
+    }
+
+    private fun sameContent(a: File, b: File): Boolean =
+        a == b || (a.length() == b.length() && a.isFile && b.isFile && a.inputStream().use { it.sameBytes(b) })
 
     private fun isMedia(contentType: String, path: String): Boolean {
         if (contentType.startsWith("image/") || contentType.startsWith("video/")) return true
@@ -91,37 +122,22 @@ class SyncEngine(private val context: Context) {
         )
     }
 
-    private fun remoteName(config: CloudConfig, photo: PhotoEntity): String {
-        // organizar por año/mes como el backup de móvil clásico
-        val cal = java.util.Calendar.getInstance().apply { timeInMillis = photo.takenAt }
-        val year = cal.get(java.util.Calendar.YEAR)
-        val month = String.format(Locale.US, "%02d", cal.get(java.util.Calendar.MONTH) + 1)
-        return "$year/$month/${photo.filename.replace(Regex("[/\\\\]"), "_")}"
-    }
-
-    private suspend fun uniqueRemote(
-        dav: DavClient,
-        config: CloudConfig,
-        relPath: String,
-    ): String {
-        val dir = relPath.substringBeforeLast('/', "")
-        if (dir.isNotEmpty()) dav.mkdirs("${config.basePath.trimEnd('/')}/$dir")
-        return relPath
-    }
-
-    private suspend fun importRemote(
-        config: CloudConfig,
-        dav: DavClient,
-        relPath: String,
-    ): Int {
-        val base = relPath.substringAfterLast('/')
+    private suspend fun importRemote(dav: DavClient, entry: DavEntry): Int {
+        val base = entry.path.substringAfterLast('/')
         val stamp = "${System.currentTimeMillis()}-${(1000..9999).random()}"
         val dest = File(repo.photosDir, "$stamp-${base.replace(Regex("[/\\\\]"), "_")}")
-        dav.download(relPath, dest)
+        try {
+            dav.download(entry.path, dest)
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        }
 
         val mime = destMime(dest.name)
         val isVideo = mime.startsWith("video/")
-        val takenAt = System.currentTimeMillis()
+        val takenAt = (if (isVideo) null else repo.exifTakenAt(dest))
+            ?: RemotePaths.parseLastModified(entry.lastModified)
+            ?: System.currentTimeMillis()
         val entity = PhotoEntity(
             filename = base,
             mime = mime,
@@ -129,7 +145,7 @@ class SyncEngine(private val context: Context) {
             size = dest.length(),
             takenAt = takenAt,
             localPath = dest.absolutePath,
-            ncPath = "${config.basePath.trimEnd('/')}/${relPath.trim('/')}",
+            ncPath = entry.path,
         )
         val id = repo.db.photoDao().insert(entity)
         if (!isVideo) {
@@ -164,8 +180,11 @@ class SyncEngine(private val context: Context) {
         if (ncPath == null) return@withContext
         val config = CloudSettings.get(context)
         if (!config.isConfigured) return@withContext
+        val path = RemotePaths.canonical(ncPath, config.basePath) ?: return@withContext
+        // Otra foto de la biblioteca puede depender del mismo fichero.
+        if (path in repo.db.photoDao().syncedPaths().map { RemotePaths.canonical(it, config.basePath) }) return@withContext
         try {
-            DavClient(config, context).delete(ncPath)
+            DavClient(config, context).delete(path)
         } catch (_: Exception) {
         }
     }
@@ -179,5 +198,9 @@ class SyncEngine(private val context: Context) {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private companion object {
+        val mutex = Mutex()
     }
 }

@@ -113,6 +113,9 @@ interface PhotoDao {
     @Query("SELECT ncPath FROM photos WHERE ncPath IS NOT NULL")
     suspend fun syncedPaths(): List<String>
 
+    @Query("SELECT * FROM photos WHERE ncPath LIKE '/%' ORDER BY id")
+    suspend fun withOldPath(): List<PhotoEntity>
+
     @Query("SELECT * FROM photos WHERE trashedAt IS NOT NULL AND trashedAt < :cutoff")
     suspend fun expiredTrash(cutoff: Long): List<PhotoEntity>
 
@@ -129,7 +132,7 @@ interface PhotoDao {
     suspend fun setTrashed(ids: List<Long>, ts: Long?)
 
     @Query("UPDATE photos SET ncPath = :ncPath WHERE id = :id")
-    suspend fun setNcPath(id: Long, ncPath: String)
+    suspend fun setNcPath(id: Long, ncPath: String?)
 
     @Query("UPDATE photos SET thumbPath = :thumb WHERE id = :id")
     suspend fun setThumb(id: Long, thumb: String)

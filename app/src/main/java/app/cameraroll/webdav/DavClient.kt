@@ -3,6 +3,9 @@ package app.cameraroll.webdav
 import android.util.Xml
 import app.cameraroll.R
 import app.cameraroll.data.CloudConfig
+import app.cameraroll.sync.RemotePaths
+import app.cameraroll.sync.RemoteStore
+import app.cameraroll.sync.sameBytes
 import android.content.Context
 import java.io.File
 import java.io.IOException
@@ -16,20 +19,17 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
 
 data class DavEntry(
-    val href: String,
+    /** relativa a la raíz de ficheros del usuario, sin barra inicial */
+    val path: String,
     val isDir: Boolean,
-    val contentLength: Long = 0,
     val contentType: String = "",
     val lastModified: String = "",
-) {
-    /** ruta relativa al root de ficheros del usuario, sin barra inicial */
-    val relPath: String get() = href.removePrefix("/").let { it }
-}
+)
 
 class DavException(message: String, val status: Int = 0) : IOException(message)
 
 /** Cliente WebDAV mínimo (PROPFIND/PUT/GET/MKCOL/DELETE) para Nextcloud y OpenCloud. */
-class DavClient(private val config: CloudConfig, private val context: Context) {
+class DavClient(private val config: CloudConfig, private val context: Context) : RemoteStore {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -58,7 +58,6 @@ class DavClient(private val config: CloudConfig, private val context: Context) {
             <?xml version="1.0" encoding="utf-8"?>
             <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
               <d:prop>
-                <d:getcontentlength/>
                 <d:getcontenttype/>
                 <d:getlastmodified/>
                 <d:resourcetype/>
@@ -85,7 +84,6 @@ class DavClient(private val config: CloudConfig, private val context: Context) {
         val entries = mutableListOf<DavEntry>()
         var href = ""
         var isDir = false
-        var length = 0L
         var type = ""
         var lastMod = ""
         var inCollection = false
@@ -95,11 +93,10 @@ class DavClient(private val config: CloudConfig, private val context: Context) {
             when (event) {
                 XmlPullParser.START_TAG -> when (parser.name) {
                     "response" -> {
-                        href = ""; isDir = false; length = 0; type = ""; lastMod = ""
+                        href = ""; isDir = false; type = ""; lastMod = ""
                     }
                     "href" -> if (href.isEmpty()) href = parser.nextText()
                     "collection" -> inCollection = true
-                    "getcontentlength" -> length = parser.nextText().toLongOrNull() ?: 0
                     "getcontenttype" -> type = parser.nextText()
                     "getlastmodified" -> lastMod = parser.nextText()
                 }
@@ -109,27 +106,17 @@ class DavClient(private val config: CloudConfig, private val context: Context) {
                         inCollection = false
                     }
                     "response" -> {
-                        if (href.isNotEmpty()) entries.add(DavEntry(href, isDir, length, type, lastMod))
+                        if (href.isNotEmpty()) entries.add(DavEntry(RemotePaths.fromHref(href, root), isDir, type, lastMod))
                     }
                 }
             }
             event = parser.next()
         }
 
-        // normalizar: quitar prefijo del endpoint para obtener rutas relativas
-        val prefix = android.net.Uri.parse(root).path ?: "/"
-        return entries
-            .filter { e ->
-                val p = android.net.Uri.parse(e.href).path ?: e.href
-                p.removePrefix(prefix).trim('/') != basePath.trim('/')
-            }
-            .map { e ->
-                val p = android.net.Uri.parse(e.href).path ?: e.href
-                e.copy(href = p.removePrefix(prefix).let { java.net.URLDecoder.decode(it, "UTF-8") })
-            }
+        return entries.filter { it.path != basePath.trim('/') }
     }
 
-    fun mkdirs(path: String) {
+    override fun mkdirs(path: String) {
         var current = ""
         for (part in path.trim('/').split('/')) {
             if (part.isBlank()) continue
@@ -144,10 +131,32 @@ class DavClient(private val config: CloudConfig, private val context: Context) {
         }
     }
 
-    fun upload(relPath: String, file: File, mime: String) {
-        val body = file.asRequestBody(mime.toMediaType())
-        val req = request(absUrl(relPath)).put(body).build()
-        client.newCall(req).execute().use { res -> checkOk(res.code, context.getString(R.string.dav_op_upload, relPath)) }
+    override fun sizeOf(path: String): Long? {
+        val req = request(absUrl(path)).head().header("Accept-Encoding", "identity").build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 404) return null
+            checkOk(res.code, "HEAD")
+            return res.header("Content-Length")?.toLongOrNull() ?: -1
+        }
+    }
+
+    override fun sameContent(path: String, file: File): Boolean {
+        val req = request(absUrl(path)).get().build()
+        client.newCall(req).execute().use { res ->
+            checkOk(res.code, context.getString(R.string.dav_op_download, path))
+            return res.body?.byteStream()?.sameBytes(file) ?: false
+        }
+    }
+
+    override fun uploadNew(path: String, file: File, mime: String): Boolean {
+        // El servidor comprueba y escribe a la vez, así que otro cliente no puede colarse en medio.
+        val req = request(absUrl(path)).header("If-None-Match", "*")
+            .put(file.asRequestBody(mime.toMediaType())).build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 412 && sizeOf(path) != null) return false
+            checkOk(res.code, context.getString(R.string.dav_op_upload, path))
+            return true
+        }
     }
 
     fun download(relPath: String, dest: File) {
